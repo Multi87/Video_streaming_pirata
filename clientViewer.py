@@ -6,6 +6,7 @@ from vastream_ui import Ui_MainWindow
 from aiohttp import ClientSession, WSMsgType
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from av import AudioResampler
+
 import cv2
 import numpy as np
 import sounddevice as sd
@@ -20,12 +21,16 @@ SERVER_WS_URL = f"ws://{HOST}:{PORT}/ws"
 
 
 class WebRTCThread(QThread):
-    frame_received = Signal(np.ndarray)
+    frame_received = Signal(QImage)
+    chat_received = Signal(str, str, str)
+    system_message = Signal(str)
+    viewer_count_changed = Signal(int)
 
     def __init__(self):
         super().__init__()
         self._loop = None
         self._stop_event = None
+        self._ws = None
         self.role = "viewer"
 
     def run(self):
@@ -42,6 +47,13 @@ class WebRTCThread(QThread):
     def stop(self):
         if self._loop and self._stop_event:
             self._loop.call_soon_threadsafe(self._stop_event.set)
+
+    def send_chat(self, user: str, text: str):
+        if self._loop and self._ws and not self._ws.closed:
+            asyncio.run_coroutine_threadsafe(
+                self._ws.send_json({"type": "chat", "user": user, "text": text}),
+                self.__loop,
+            )
 
     async def _send_offer(self, pc, ws):
         offer = await pc.createOffer()
@@ -126,31 +138,47 @@ class WebRTCThread(QThread):
         try:
             async with ClientSession() as session:
                 async with session.ws_connect(SERVER_WS_URL) as ws:
+                    self._ws = ws
                     await self._send_offer(pc, ws)
 
                     async def listen_ws():
                         async for msg in ws:
                             if msg.type == WSMsgType.TEXT:
-                                data = json.loads(msg.data)
-                                if data["type"] == "answer":
-                                    await pc.setRemoteDescription(
-                                        RTCSessionDescription(
-                                            sdp=data["sdp"], type=data["type"]
-                                        )
+                                    continue 
+                            data = json.loads(msg.data)
+                            msg_type = data.get("type")
+
+                            if msg_type == "answer":
+                                await pc.setRemoteDescription(
+                                    RTCSessionDescription(
+                                        sdp=data["sdp"], type=data["type"]
                                     )
-                                    print("Conexión WebRTC establecida.")
-                                elif data["type"] == "renegotiate" and self.role == "viewer":
+                                )
+                                print("Conexión WebRTC establecida.")
+                            elif msg_type == "renegotiate" and self.role == "viewer":
                                     print(
                                         "Emisor detectado. Renegociando conexión...")
                                     await self._send_offer(pc, ws)
-
+                            elif msg_type == "chat":
+                                self.chat_received.emit(
+                                    data.get("user", "Anonimo"),
+                                    data.get("text", ""),
+                                    data.get("role", "viewer"),
+                                )
+                            elif msg_type == "status":
+                                self.viewer_count_changed.emit(data.get("viewers", 0))
+                            elif msg_type == "system":
+                                self.system_message.emit(data.get("text", ""))
+                            
                     ws_task = asyncio.create_task(listen_ws())
-                    stop_wait_task = asyncio.create_task(
-                        self._stop_event.wait())
-                    await asyncio.wait([ws_task, stop_wait_task], return_when=asyncio.FIRST_COMPLETED)
+                    stop_task = asyncio.create_task(self._stop_event.wait())
+                    await asyncio.wait(
+                        [ws_task, stop_task], return_when=asyncio.FIRST_COMPLETED
+                    )
                     ws_task.cancel()
-                    stop_wait_task.cancel()
+                    stop_task.cancel()
         finally:
+            self._ws = None
             for t in tasks:
                 t.cancel()
             await pc.close()
@@ -158,24 +186,48 @@ class WebRTCThread(QThread):
 
 class MainWindow(QMainWindow, Ui_MainWindow):
     def __init__(self, *args, **kwargs):
-        QMainWindow.__init__(self, *args, **kwargs)
+        super().__init__(*args, **kwargs)
         self.setupUi(self)
-        self.title_prefix = self.windowTitle()
-        self.setWindowTitle(self.title_prefix + " [Receptor]")
-        self.worker = None
+        self.setWindowTitle(self.windowTitle() + " [Receptor]")
+        self.inputUser.setText("Espectador")
 
-        self.btnGlasses.setVisible(False)
-        self.btnMustach.setVisible(False)
+        # Ocultar controles de efectos en el receptor
+        self.effectsGroup.setVisible(False)
 
-        # inicia el worker
         self.worker = WebRTCThread()
         self.worker.frame_received.connect(self.updateImage)
+        self.worker.chat_received.connect(self.appendChat)
+        self.worker.system_message.connect(self.appendSystem)
+        self.worker.viewer_count_changed.connect(
+            lambda n: self.lblViewers.setText(f"Espectadores conectados: {n}")
+        )
+
+        self.btnSend.clicked.connect(self.sendChat)
+        self.inputMsg.returnPressed.connect(self.sendChat)
+
         self.worker.start()
+
+    def sendChat(self):
+        text = self.inputMsg.text().strip()
+        user = self.inputUser.text().strip() or "Espectador"
+        if text:
+            self.worker.send_chat(user, text)
+            self.inputMsg.clear()
+
+    def appendChat(self, user: str, text: str, role: str):
+        color = "#d32f2f" if role == "sender" else "#1565c0"
+        self.txtChat.append(f'<b style="color:{color};">{user}:</b> {text}')
+
+    def appendSystem(self, text: str):
+        self.txtChat.append(f'<i style="color:#666;">[Sistema] {text}</i>')
 
     def updateImage(self, img):
         pixmap = QPixmap.fromImage(img)
-        scaled = pixmap.scaled(
-            self.lbl_image.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        caled = pixmap.scaled(
+            self.lbl_image.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
         self.lbl_image.setPixmap(scaled)
 
     def closeEvent(self, event):
