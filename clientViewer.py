@@ -15,7 +15,7 @@ import queue
 import sys
 
 HOST = "3.146.156.163"
-PORT = "80"
+PORT = "3010"
 SERVER_WS_URL = f"ws://{HOST}:{PORT}/ws"
 
 
