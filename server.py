@@ -66,7 +66,7 @@ async def websocket_handler(request):
 
     try:
         async for msg in ws:
-            if msg.type == WSMsgType.TEXT:
+            if msg.type != WSMsgType.TEXT:
                 continue
 
             data = json.loads(msg.data)
@@ -129,7 +129,7 @@ async def websocket_handler(request):
                             relay.subscribe(active_tracks["audio"], buffered=False)
                         )
 
-                await pc.setLocalDescription(offer_sdp)
+                await pc.setRemoteDescription(offer_sdp)
                 answer = await pc.createAnswer()
                 await pc.setLocalDescription(answer)
 

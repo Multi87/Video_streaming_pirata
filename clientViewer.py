@@ -52,7 +52,7 @@ class WebRTCThread(QThread):
         if self._loop and self._ws and not self._ws.closed:
             asyncio.run_coroutine_threadsafe(
                 self._ws.send_json({"type": "chat", "user": user, "text": text}),
-                self.__loop,
+                self._loop,
             )
 
     async def _send_offer(self, pc, ws):
@@ -77,7 +77,7 @@ class WebRTCThread(QThread):
                 bytes_per_line = ch * w
                 converted_image = QImage(
                     rgb_image.data, w, h, bytes_per_line, QImage.Format.Format_RGB888
-                )
+                ).copy()
                 self.frame_received.emit(converted_image)  # emite a la gui
             except Exception:
                 break
@@ -143,8 +143,8 @@ class WebRTCThread(QThread):
 
                     async def listen_ws():
                         async for msg in ws:
-                            if msg.type == WSMsgType.TEXT:
-                                    continue 
+                            if msg.type != WSMsgType.TEXT:
+                                continue
                             data = json.loads(msg.data)
                             msg_type = data.get("type")
 
@@ -165,7 +165,7 @@ class WebRTCThread(QThread):
                                     data.get("text", ""),
                                     data.get("role", "viewer"),
                                 )
-                            elif msg_type == "status":
+                            elif msg_type == "stats":
                                 self.viewer_count_changed.emit(data.get("viewers", 0))
                             elif msg_type == "system":
                                 self.system_message.emit(data.get("text", ""))
@@ -193,6 +193,26 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         # Ocultar controles de efectos en el receptor
         self.effectsGroup.setVisible(False)
+
+        # Ocultar y deshabilitar todos los controles de efectos en el receptor
+        if hasattr(self, "effectsGroup"):
+            self.effectsGroup.setVisible(False)
+            self.effectsGroup.setEnabled(False)
+        else:
+            for nombre in (
+                "btnGlasses",
+                "btnMustach",
+                "btnBeer",
+                "btnPeace",
+                "btnLike",
+                "btnWave",
+                "btnRock",
+                "btnIdea",
+            ):
+                btn = getattr(self, nombre, None)
+                if btn is not None:
+                    btn.setVisible(False)
+                    btn.setEnabled(False)
 
         self.worker = WebRTCThread()
         self.worker.frame_received.connect(self.updateImage)
@@ -223,7 +243,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
     def updateImage(self, img):
         pixmap = QPixmap.fromImage(img)
-        caled = pixmap.scaled(
+        scaled = pixmap.scaled(
             self.lbl_image.size(),
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
